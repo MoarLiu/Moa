@@ -72,6 +72,11 @@ struct MoaAccountRow: Identifiable, Equatable {
     var detail: String
     var active: Bool
     var health: MoaCredentialHealthReport? = nil
+    var requiresAntigravitySignIn = false
+
+    var activationTitle: String {
+        requiresAntigravitySignIn ? MoaL10n.text("Sign In Again…") : MoaL10n.text("Switch")
+    }
 }
 
 struct MoaAccountSection: Identifiable, Equatable {
@@ -218,9 +223,9 @@ enum MoaAccountCatalog {
         }
 
         let antigravity = app.antigravityCoordinator.overview
-        let agFallbackHealth = MoaCredentialHealthInspector.inspectAntigravityFallback(
+        let agFallbackHealth = antigravity.mode == .legacy ? MoaCredentialHealthInspector.inspectAntigravityFallback(
             fallbackURL: app.antigravityCoordinator.controller.fallbackURL
-        )
+        ) : nil
         sections.append(MoaAccountSection(
             group: .antigravity,
             rows: antigravity.accounts.map {
@@ -229,9 +234,10 @@ enum MoaAccountCatalog {
                     group: .antigravity,
                     id: $0.id.uuidString,
                     name: $0.name,
-                    detail: $0.email,
+                    detail: antigravity.detail(for: $0),
                     active: isActive,
-                    health: isActive ? agFallbackHealth : nil
+                    health: isActive ? agFallbackHealth : nil,
+                    requiresAntigravitySignIn: antigravity.requiresSignIn($0)
                 )
             },
             canAddCurrentLogin: false,
@@ -603,6 +609,10 @@ final class MoaAccountManagerModel: ObservableObject {
 
     func activate(_ row: MoaAccountRow) {
         guard !isBusy(row.group), !row.active else { return }
+        if row.group == .antigravity, row.requiresAntigravitySignIn {
+            app.antigravityCoordinator.addAnotherAccount(signInAs: row.name) { [weak self] in self?.reload() }
+            return
+        }
         guard MoaNonBlockingAlert.confirm(
             messageText: MoaL10n.format("Switch to \"%@\"?", row.name),
             informativeText: switchExplanation(row.group),
@@ -890,7 +900,7 @@ private struct MoaAccountRowView: View {
             }
             Spacer(minLength: 8)
             if !row.active {
-                Button(MoaL10n.text("Switch")) { model.activate(row) }
+                Button(row.activationTitle) { model.activate(row) }
                     .buttonStyle(.bordered).controlSize(.small)
                     .help(MoaL10n.text("Switching quits and reopens the client."))
             }

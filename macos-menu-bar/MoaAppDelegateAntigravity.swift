@@ -50,7 +50,9 @@ final class MoaAntigravityCoordinator: NSObject {
             menu.addItem(empty)
         }
         for account in overview.accounts {
-            let entry = actionItem(account.name, #selector(applyAccount(_:)), localized: false)
+            let name = overview.requiresSignIn(account)
+                ? MoaL10n.format("%@ · Sign In Again…", account.name) : account.name
+            let entry = actionItem(name, #selector(applyAccount(_:)), localized: false)
             entry.representedObject = account.id.uuidString
             entry.state = account.id == overview.currentID ? .on : .off
             menu.addItem(entry)
@@ -110,10 +112,15 @@ final class MoaAntigravityCoordinator: NSObject {
         perform(onComplete: onComplete) { _ = try self.controller.saveCurrent(name: name) }
     }
 
-    func addAnotherAccount(onComplete: (() -> Void)? = nil) {
+    func addAnotherAccount(signInAs name: String? = nil, onComplete: (() -> Void)? = nil) {
+        let title = name.map { MoaL10n.format("Sign in to %@ in Antigravity?", $0) }
+            ?? MoaL10n.text("Add Another Antigravity Account?")
+        let explanation = name == nil
+            ? MoaL10n.text("Moa saves the current login in Keychain, quits Antigravity, and opens a fresh Google sign-in. Sign in with the other account, then save it in Moa. Finish active tasks and close agy and Antigravity IDE extensions first.")
+            : MoaL10n.text("The saved account uses a different sign-in format. Moa will save the current login and reopen Antigravity for Google sign-in. Close agy and IDE extensions first. After signing in, choose Save Current Login to create a separate copy.")
         guard !isUpdatingAccounts, MoaNonBlockingAlert.confirm(
-            messageText: MoaL10n.text("Add Another Antigravity Account?"),
-            informativeText: MoaL10n.text("Moa saves the current login in Keychain, quits Antigravity, and opens a fresh Google sign-in. Sign in with the other account, then save it in Moa. Finish active tasks and close agy and Antigravity IDE extensions first."),
+            messageText: title,
+            informativeText: explanation,
             primaryButtonTitle: MoaL10n.text("Continue"), tone: .warning
         ) else { return }
         perform(onComplete: onComplete) { try self.controller.prepareNewLogin() }
@@ -121,11 +128,15 @@ final class MoaAntigravityCoordinator: NSObject {
 
     @objc private func applyAccount(_ sender: NSMenuItem) {
         guard let value = sender.representedObject as? String, let id = UUID(uuidString: value) else { return }
+        if let account = overview.accounts.first(where: { $0.id == id }), overview.requiresSignIn(account) {
+            addAnotherAccount(signInAs: account.name)
+            return
+        }
         applySavedAccount(id: id)
     }
 
     func applySavedAccount(id: UUID, onComplete: (() -> Void)? = nil) {
-        perform(onComplete: onComplete) { _ = try self.controller.apply(id: id) }
+        perform(onComplete: onComplete, switchingTo: id) { _ = try self.controller.apply(id: id) }
     }
     func renameSavedAccount(id: UUID, name: String, onComplete: (() -> Void)? = nil) {
         perform(onComplete: onComplete) { try self.controller.rename(id: id, name: name) }
@@ -180,7 +191,26 @@ final class MoaAntigravityCoordinator: NSObject {
         }
     }
 
-    private func perform(onComplete: (() -> Void)? = nil, _ operation: @escaping () throws -> Void) {
+    private func showCompletion(switchingTo targetID: UUID?) {
+        guard let targetID, overview.mode == .unified else {
+            app.statusItemText.title = AppDelegate.statusTitle("Done")
+            return
+        }
+        app.statusItemText.title = AppDelegate.statusTitle("Check the account in Antigravity")
+        if overview.currentID == targetID, let target = overview.accounts.first(where: { $0.id == targetID }) {
+            MoaNonBlockingAlert.present(
+                messageText: MoaL10n.text("Check the account in Antigravity"),
+                informativeText: MoaL10n.format("Local login matches %@. Verify the account shown in Antigravity.", target.name)
+            )
+        }
+        // LaunchServices can finish before the login backend has settled.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            self?.refreshIfNeeded()
+        }
+    }
+
+    private func perform(onComplete: (() -> Void)? = nil, switchingTo targetID: UUID? = nil,
+                         _ operation: @escaping () throws -> Void) {
         guard let token = app.accountOperations.begin(.antigravity, message: MoaL10n.text("Updating Antigravity…")) else { return }
         revision += 1
         renderMenu()
@@ -194,7 +224,7 @@ final class MoaAntigravityCoordinator: NSObject {
                 if let onComplete { onComplete() }
                 else { self.app.accountManagerWindow.refreshIfVisible() }
                 switch result {
-                case .success: self.app.statusItemText.title = AppDelegate.statusTitle("Done")
+                case .success: self.showCompletion(switchingTo: targetID)
                 case .failure(let error):
                     self.app.statusItemText.title = AppDelegate.statusTitle("Failed")
                     self.app.showError(error.localizedDescription)

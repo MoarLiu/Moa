@@ -1,9 +1,9 @@
 cask "moa" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "1.10.0"
-  sha256 arm:   "ab2accdcbb58da01a0c3a98e2f75b1df55e36d8880a1ccf6c78334c9e2283a6b",
-         intel: "d2cfd1c6c31933dbff5b61d48dc2d5c103bb21617612df9a2bbbca7f32dc0fd2"
+  version "1.10.1"
+  sha256 arm:   "7af7a58a42b962f82ac897380867e3f3651b630966571b3d2edf41624293a4a3",
+         intel: "bcebf1e320e62471c8f26c3585ac308f0a86bf1c8fbcda0f4916017fd09a055f"
 
   url "https://github.com/MoarLiu/Moa/releases/download/v#{version}/Moa-#{version}-macos-#{arch}.dmg"
   name "Moa"

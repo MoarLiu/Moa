@@ -62,6 +62,7 @@ final class AntigravityTests: XCTestCase {
         var writes: [AntigravityCredentialItem] = []
         var onRead: ((AntigravityCredentialItem) throws -> Void)?
         var onWrite: ((AntigravityCredentialItem) throws -> Void)?
+        func hasUnifiedLogin() throws -> Bool { values[.unified] != nil }
         func read(_ item: AntigravityCredentialItem, interaction: Bool) throws -> Data? {
             reads.append((item, interaction))
             try onRead?(item)
@@ -75,6 +76,7 @@ final class AntigravityTests: XCTestCase {
     }
     private final class Runtime: AntigravityAppManaging {
         var isRunning = true
+        var prefersUnifiedLogin = false
         var otherClient = false
         var refuseQuit = false
         var straggler = false
@@ -124,6 +126,235 @@ final class AntigravityTests: XCTestCase {
         }
         let data = try JSONSerialization.data(withJSONObject: ["token": token, "future": ["retain": true]], options: [.sortedKeys])
         return wrapper ? Data(("go-keyring-base64:" + data.base64EncodedString()).utf8) : data
+    }
+
+    private func unifiedCredential(_ user: String, revision: String = "initial", wrapped: Bool = true) throws -> Data {
+        let value: [String: Any] = [
+            "token": ["access_token": "access-\(revision)", "refresh_token": "refresh-\(user)-\(revision)"],
+            "unified": true, "auth_method": "oauth", "id_token_email": "\(user)@example.invalid",
+            "writer_id": "synthetic-writer", "future_field": ["retain": true]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+        return wrapped ? Data(("go-keyring-base64:" + data.base64EncodedString()).utf8) : data
+    }
+
+    private func createMarker(_ controller: AntigravityController) throws {
+        try FileManager.default.createDirectory(at: controller.unifiedMarkerURL.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data().write(to: controller.unifiedMarkerURL)
+    }
+
+    func testUnifiedEnrollmentAndRoundTripKeepLegacySourcesAndMarkerIntact() throws {
+        try fixture { home, controller, store, runtime in
+            try createMarker(controller)
+            let legacy = store.values[.live]
+            let fallback = try credential("legacy", wrapper: false)
+            try writeFallback(fallback, controller: controller)
+            let first = try unifiedCredential("a")
+            store.values[.unified] = first
+            let a = try controller.saveCurrent(name: "A")
+            XCTAssertEqual(a.mode, .unified)
+            XCTAssertEqual(a.email, "a@example.invalid")
+            XCTAssertEqual(store.values[.saved(a.id)], first)
+            try controller.prepareNewLogin()
+            XCTAssertNil(store.values[.unified])
+            XCTAssertNil(try controller.overview().currentID)
+            XCTAssertThrowsError(try controller.saveCurrent(name: "Signed out"))
+            let second = try unifiedCredential("b", wrapped: false)
+            store.values[.unified] = second
+            let b = try controller.saveCurrent(name: "B")
+            let reopened = AntigravityController(environment: ["HOME": home.path], store: store, runtime: runtime)
+            let rotatedB = try unifiedCredential("b", revision: "rotated")
+            store.values[.unified] = rotatedB
+            for target in [a, b, a] {
+                try reopened.apply(id: target.id)
+                XCTAssertEqual(try reopened.overview().currentID, target.id)
+                XCTAssertEqual(store.values[.unified], target.id == a.id ? first : rotatedB)
+            }
+            XCTAssertEqual(try reopened.accounts().count, 2)
+            XCTAssertEqual(store.values[.live], legacy)
+            XCTAssertFalse(store.reads.contains { $0.0 == .live })
+            XCTAssertFalse(store.writes.contains(.live))
+            XCTAssertEqual(try Data(contentsOf: controller.fallbackURL), fallback)
+            XCTAssertTrue(try Data(contentsOf: controller.unifiedMarkerURL).isEmpty)
+            let metadata = try String(contentsOf: controller.storageURL, encoding: .utf8)
+            for field in ["access_token", "refresh_token", "synthetic-writer", "go-keyring-", "future_field"] {
+                XCTAssertFalse(metadata.contains(field))
+            }
+        }
+    }
+
+    func testOldMetadataAndUnifiedSaveOfSameAccountStaySeparate() throws {
+        try fixture { _, controller, store, runtime in
+            let legacy = try controller.saveCurrent(name: "Old")
+            let oldData = store.values[.saved(legacy.id)]
+            var previous = legacy
+            previous.loginMode = nil
+            let oldAccount = try JSONSerialization.jsonObject(with: JSONEncoder().encode(previous))
+            try JSONSerialization.data(withJSONObject: ["version": 1, "accounts": [oldAccount]]).write(to: controller.storageURL)
+            store.values[.unified] = try credential("a")
+            let current = try controller.saveCurrent(name: "New")
+            XCTAssertNotEqual(legacy.id, current.id)
+            XCTAssertEqual(store.values[.saved(legacy.id)], oldData)
+            let overview = try controller.overview()
+            XCTAssertEqual(overview.accounts.count, 2)
+            XCTAssertEqual(overview.currentID, current.id)
+            XCTAssertTrue(overview.requiresSignIn(previous))
+            XCTAssertFalse(overview.requiresSignIn(current))
+            runtime.events = []
+            store.writes = []
+            XCTAssertThrowsError(try controller.apply(id: legacy.id))
+            XCTAssertTrue(runtime.events.isEmpty)
+            XCTAssertTrue(store.writes.isEmpty)
+            store.values[.unified] = nil
+            XCTAssertThrowsError(try controller.apply(id: current.id))
+            XCTAssertEqual(try controller.overview().currentID, legacy.id)
+            XCTAssertTrue(runtime.events.isEmpty)
+        }
+    }
+
+    func testNewAppWithoutMarkerOrUnifiedItemNeverResurrectsLegacyLogin() throws {
+        try fixture { _, controller, store, runtime in
+            let old = try controller.saveCurrent(name: "A")
+            runtime.prefersUnifiedLogin = true
+            store.reads = []
+            store.writes = []
+            let overview = try controller.overview()
+            XCTAssertEqual(overview.mode, .unified)
+            XCTAssertNil(overview.currentID)
+            XCTAssertTrue(overview.requiresSignIn(old))
+            XCTAssertThrowsError(try controller.apply(id: old.id))
+            XCTAssertThrowsError(try controller.saveCurrent(name: "A"))
+            XCTAssertFalse(store.reads.contains { $0.0 == .live })
+            XCTAssertTrue(store.writes.isEmpty)
+        }
+    }
+
+    func testUnifiedLoginRejectsUnexpectedLabelsAndFailedAccessWithoutLegacyFallback() throws {
+        try fixture { _, controller, store, _ in
+            try createMarker(controller)
+            let raw = try credential("a", wrapper: false)
+            var document = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+            document["id_token_email"] = "b@example.invalid"
+            store.values[.unified] = try JSONSerialization.data(withJSONObject: document)
+            XCTAssertThrowsError(try controller.saveCurrent(name: "Mixed"))
+            store.values[.unified] = try unifiedCredential("a")
+            store.reads = []
+            store.onRead = { item in
+                if item == .unified { throw AntigravityError.keychain(errSecInteractionNotAllowed) }
+            }
+            let overview = try controller.overview()
+            XCTAssertNil(overview.currentID)
+            XCTAssertEqual(overview.mode, .unified)
+            XCTAssertNotNil(overview.message)
+            XCTAssertTrue(store.reads.allSatisfy { $0.0 == .unified && !$0.1 })
+            XCTAssertThrowsError(try controller.prepareNewLogin())
+            XCTAssertTrue(store.writes.isEmpty)
+        }
+    }
+
+    func testUnifiedFailedLaunchPreservesRotatedTargetAndRestoresOriginal() throws {
+        try fixture { _, controller, store, runtime in
+            try createMarker(controller)
+            store.values[.unified] = try unifiedCredential("a")
+            let a = try controller.saveCurrent(name: "A")
+            let b = try unifiedCredential("b")
+            store.values[.unified] = b
+            let updated = try unifiedCredential("a", revision: "during-launch")
+            runtime.onLaunch = {
+                runtime.onLaunch = nil
+                store.values[.unified] = updated
+                throw AntigravityError.message("launch-failed")
+            }
+            XCTAssertThrowsError(try controller.apply(id: a.id))
+            XCTAssertEqual(store.values[.unified], b)
+            XCTAssertEqual(store.values[.saved(a.id)], updated)
+            XCTAssertTrue(runtime.isRunning)
+            runtime.onLaunch = {
+                runtime.onLaunch = nil
+                throw AntigravityError.message("launch-failed")
+            }
+            XCTAssertThrowsError(try controller.prepareNewLogin())
+            XCTAssertEqual(store.values[.unified], b)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: controller.fallbackURL.path))
+        }
+    }
+
+    func testUnifiedRejectsRacingChangesBeforeWriteAndAfterLaunch() throws {
+        try fixture { _, controller, store, runtime in
+            try createMarker(controller)
+            store.values[.unified] = try unifiedCredential("a")
+            let a = try controller.saveCurrent(name: "A")
+            let b = try unifiedCredential("b")
+            let external = try unifiedCredential("external")
+            store.values[.unified] = b
+            var reads = 0
+            store.onRead = { item in
+                guard item == .unified else { return }
+                reads += 1
+                if reads == 2 { store.values[item] = external }
+            }
+            XCTAssertThrowsError(try controller.apply(id: a.id))
+            XCTAssertEqual(store.values[.unified], external)
+            store.onRead = nil
+            store.values[.unified] = b
+            runtime.onLaunch = { store.values[.unified] = external }
+            XCTAssertThrowsError(try controller.apply(id: a.id))
+            XCTAssertEqual(store.values[.unified], external)
+            XCTAssertNil(try controller.overview().currentID)
+        }
+    }
+
+    func testUnifiedMarkerSymlinkAndModeChangeDuringQuitBlockWrites() throws {
+        try fixture { home, controller, store, runtime in
+            let legacy = try controller.saveCurrent(name: "Old")
+            store.writes = []
+            runtime.onQuit = { try self.createMarker(controller) }
+            XCTAssertThrowsError(try controller.apply(id: legacy.id))
+            XCTAssertTrue(store.writes.isEmpty)
+            runtime.onQuit = nil
+            try FileManager.default.removeItem(at: controller.unifiedMarkerURL)
+            let outside = home.appendingPathComponent("outside")
+            try Data("outside".utf8).write(to: outside)
+            try FileManager.default.createSymbolicLink(at: controller.unifiedMarkerURL, withDestinationURL: outside)
+            XCTAssertThrowsError(try controller.prepareNewLogin())
+            XCTAssertTrue(store.writes.isEmpty)
+            XCTAssertEqual(try Data(contentsOf: outside), Data("outside".utf8))
+        }
+    }
+
+    func testUnifiedKeychainWriteDeniedStopsSwitchAndKeepsOutgoingLogin() throws {
+        try fixture { _, controller, store, runtime in
+            runtime.prefersUnifiedLogin = true
+            store.values[.unified] = try unifiedCredential("a")
+            let a = try controller.saveCurrent(name: "A")
+            let outgoing = try unifiedCredential("b")
+            store.values[.unified] = outgoing
+            store.onWrite = { item in
+                if item == .unified { throw AntigravityError.keychain(errSecUserCanceled) }
+            }
+            XCTAssertThrowsError(try controller.apply(id: a.id)) { error in
+                guard case AntigravityError.keychain(errSecUserCanceled) = error else {
+                    return XCTFail("Expected the original Keychain cancellation")
+                }
+            }
+            XCTAssertTrue(runtime.isRunning)
+            XCTAssertEqual(store.values[.unified], outgoing)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: controller.fallbackURL.path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: controller.unifiedMarkerURL.path))
+        }
+    }
+
+    func testKeychainOnlyUnifiedEntryCannotBeClearedIntoLegacyMode() throws {
+        try fixture { _, controller, store, runtime in
+            let incoming = try unifiedCredential("a")
+            store.values[.unified] = incoming
+            XCTAssertEqual(try controller.overview().mode, .unified)
+            XCTAssertThrowsError(try controller.prepareNewLogin())
+            XCTAssertTrue(runtime.events.isEmpty)
+            XCTAssertEqual(store.values[.unified], incoming)
+            XCTAssertTrue(store.writes.isEmpty)
+        }
     }
 
     func testUntrustedInstallationStopsSaveSwitchAndEnrollmentBeforeQuitOrWrites() throws {

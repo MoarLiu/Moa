@@ -307,7 +307,7 @@ struct MoaWorkspaceClientView: View {
                     .foregroundStyle(MoaWorkspaceTheme.success).padding(.horizontal, 8).padding(.vertical, 4)
                     .background(MoaWorkspaceTheme.successFill, in: RoundedRectangle(cornerRadius: 5))
             } else {
-                Button(MoaL10n.text("Switch")) { accounts.activate(row) }
+                Button(row.activationTitle) { accounts.activate(row) }
                     .buttonStyle(MoaWorkspaceButtonStyle())
             }
             Menu {

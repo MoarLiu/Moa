@@ -507,6 +507,20 @@
 "Could not access %@. %@" = "无法访问 %@。%@";
 
 /* Antigravity App account management. */
+"Open Antigravity and finish setting up unified sign-in before adding an account." = "请先打开 Antigravity 并完成统一登录，再添加账号。";
+"Unified sign-in" = "统一登录";
+"Legacy sign-in" = "旧版登录";
+"Sign In Again…" = "重新登录…";
+"%@ · Sign In Again…" = "%@ · 重新登录…";
+"Sign in to %@ in Antigravity?" = "在 Antigravity 中重新登录 %@？";
+"The saved account uses a different sign-in format. Moa will save the current login and reopen Antigravity for Google sign-in. Close agy and IDE extensions first. After signing in, choose Save Current Login to create a separate copy." = "这条记录使用另一种登录格式。请先结束任务并关闭 agy 和 IDE 扩展。Moa 会保存当前登录，再重新打开 Antigravity 供你登录 Google。登录后点“保存当前登录”，即可另存一份新记录。";
+"Unified sign-in · Sign in to Antigravity, then save the current login." = "统一登录 · 请先在 Antigravity 登录，再点“保存当前登录”。";
+"Unified sign-in · Save the current login to switch back to this account." = "统一登录 · 点“保存当前登录”，便可切回此账号。";
+"Unified sign-in · Check the account in Antigravity after switching." = "统一登录 · 切换后请在 Antigravity 中核对账号。";
+"Check the account in Antigravity" = "请在 Antigravity 中核对账号";
+"Local login matches %@. Verify the account shown in Antigravity." = "本机登录与 %@ 匹配，请核对 Antigravity 实际显示的账号。";
+"This account uses a different sign-in format. Sign in again in Antigravity and save the current login." = "这条记录的登录格式与当前客户端不同。请在 Antigravity 中重新登录，再点“保存当前登录”。";
+"The active login changed after reopening. Check the account in Antigravity and save it again." = "重启后本机登录与目标账号不符。请在 Antigravity 中核对账号并重新保存。";
 "Add Another Antigravity Account?" = "再添加一个 Antigravity 账号？";
 "Another Moa instance is updating Antigravity. Wait for it to finish and try again." = "另一个 Moa 实例正在更新 Antigravity，请等待完成后重试。";
 "Antigravity Account" = "Antigravity 账号";

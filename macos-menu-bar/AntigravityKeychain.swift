@@ -19,25 +19,37 @@ enum AntigravityError: LocalizedError {
     }
 }
 
+enum AntigravityLoginMode: String, Codable {
+    case legacy
+    case unified
+
+    var liveItem: AntigravityCredentialItem {
+        self == .unified ? .unified : .live
+    }
+}
+
 enum AntigravityCredentialItem: Hashable {
     case live
+    case unified
     case saved(UUID)
 
     var service: String {
         switch self {
-        case .live: return "gemini"
+        case .live, .unified: return "gemini"
         case .saved: return "com.moa.antigravity.accounts"
         }
     }
     var account: String {
         switch self {
         case .live: return "antigravity"
+        case .unified: return "antigravity-unified"
         case .saved(let id): return id.uuidString
         }
     }
 }
 
 protocol AntigravityCredentialStoring {
+    func hasUnifiedLogin() throws -> Bool
     func read(_ item: AntigravityCredentialItem, interaction: Bool) throws -> Data?
     func write(_ data: Data?, to item: AntigravityCredentialItem) throws
 }
@@ -89,11 +101,11 @@ final class AntigravityKeychain: AntigravityCredentialStoring {
         let ownPaths = Set([bundle.bundleURL.path, executable.path])
         return try withInteraction(true) {
             var repaired = 0
-            for service in ["gemini", "com.moa.antigravity.accounts"] {
+            for item in [AntigravityCredentialItem.live, .unified, nil] {
                 var request: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
-                    kSecAttrService as String: service, kSecMatchLimit as String: kSecMatchLimitAll,
+                    kSecAttrService as String: item?.service ?? "com.moa.antigravity.accounts", kSecMatchLimit as String: kSecMatchLimitAll,
                     kSecReturnRef as String: true]
-                if service == "gemini" { request[kSecAttrAccount as String] = "antigravity" }
+                if let item { request[kSecAttrAccount as String] = item.account }
                 var result: CFTypeRef?
                 let findStatus = SecItemCopyMatching(request as CFDictionary, &result)
                 if findStatus == errSecItemNotFound { continue }
@@ -151,6 +163,17 @@ final class AntigravityKeychain: AntigravityCredentialStoring {
          kSecAttrAccount as String: item.account]
     }
 
+    /// Probe only for existence. A locked keychain must never select the old login by mistake.
+    func hasUnifiedLogin() throws -> Bool {
+        precondition(!Thread.isMainThread)
+        return try Self.withInteraction(false) {
+            let status = SecItemCopyMatching(query(.unified) as CFDictionary, nil)
+            if status == errSecItemNotFound { return false }
+            guard status == errSecSuccess else { throw AntigravityError.keychain(status) }
+            return true
+        }
+    }
+
     func read(_ item: AntigravityCredentialItem, interaction: Bool) throws -> Data? {
         precondition(!Thread.isMainThread)
         return try Self.withInteraction(interaction) {
@@ -184,17 +207,16 @@ final class AntigravityKeychain: AntigravityCredentialStoring {
             var addition = request
             addition[kSecValueData as String] = data
             addition[kSecAttrSynchronizable as String] = false
-            if item == .live {
-                // A restored missing live item must remain readable by the app,
-                // its language server, /usr/bin/security, and Moa itself.
-                // Revalidate before trusting paths, including recovery after a missing live item.
+            if item == .live || item == .unified {
+                // Revalidate the app and backend before restoring a missing live item.
+                // Only the legacy backend also needs access through the security CLI.
                 let appURL = try AntigravityInstallation.validatedURL()
-                let paths = [
+                var paths = [
                     Bundle.main.executableURL?.path,
                     appURL.appendingPathComponent("Contents/MacOS/Antigravity").path,
-                    appURL.appendingPathComponent("Contents/Resources/bin/language_server").path,
-                    "/usr/bin/security"
+                    appURL.appendingPathComponent("Contents/Resources/bin/language_server").path
                 ].compactMap { $0 }.filter { FileManager.default.isExecutableFile(atPath: $0) }
+                if item == .live { paths.append("/usr/bin/security") }
                 var trusted: [SecTrustedApplication] = []
                 for path in paths {
                     var application: SecTrustedApplication?
@@ -214,12 +236,13 @@ final class AntigravityKeychain: AntigravityCredentialStoring {
 }
 
 struct AntigravityLogin {
+    let mode: AntigravityLoginMode
     let data: Data
     let fileData: Data
     let identity: String
     let email: String
 
-    init(_ data: Data) throws {
+    init(_ data: Data, mode: AntigravityLoginMode = .legacy) throws {
         func invalid() -> AntigravityError {
             .message("Antigravity login format is unsupported or incomplete. Sign in with a personal Google account and save it again.")
         }
@@ -248,10 +271,18 @@ struct AntigravityLogin {
               let refresh = token["refresh_token"] as? String, !refresh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let access = token["access_token"] as? String, !access.isEmpty,
               (token["token_type"] as? String ?? "Bearer").caseInsensitiveCompare("Bearer") == .orderedSame else { throw invalid() }
+        if let unified = document["unified"] {
+            guard let flag = unified as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(),
+                  flag.boolValue == (mode == .unified) else { throw invalid() }
+        }
+        if mode == .unified, let provider = document["wif_provider"] as? String, !provider.isEmpty {
+            throw invalid()
+        }
+        self.mode = mode
         self.data = data // Preserve the exact envelope, including unknown fields.
         fileData = decoded
         var claims: [String: Any] = [:]
-        if let jwt = token["id_token"] as? String {
+        if let jwt = token["id_token"] as? String ?? (mode == .unified ? document["id_token"] as? String : nil) {
             let parts = jwt.split(separator: ".", omittingEmptySubsequences: false)
             if parts.count == 3 {
                 var base64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
@@ -267,8 +298,12 @@ struct AntigravityLogin {
         let subject = (claims["sub"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let claimedEmail = ((claims["email"] as? String) ?? (document["id_token_email"] as? String))
             .flatMap { $0.contains("@") ? $0.lowercased() : nil }
+        if mode == .unified, let email = document["id_token_email"] as? String, !email.isEmpty,
+           email.lowercased() != claimedEmail { throw invalid() }
         let value = !subject.isEmpty ? "google:\(subject)" : (claimedEmail.map { "google-email:\($0)" } ?? "grant:\(refresh)")
-        identity = SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        // A new unified save must not replace a legacy snapshot of the same Google account.
+        let scopedValue = mode == .unified ? "unified:\(value)" : value
+        identity = SHA256.hash(data: Data(scopedValue.utf8)).map { String(format: "%02x", $0) }.joined()
         email = claimedEmail ?? ""
     }
 }

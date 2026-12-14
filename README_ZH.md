@@ -72,19 +72,23 @@ Moa 1.5.0 移除了快速模式和远程连接设置入口、对应实现及旧�
 
 ## Antigravity App
 
-保存或切换登录、启动应用，以及为缺失的当前登录创建钥匙串访问控制前，Moa 会验证应用和 language server 的签名来自 Google Developer ID。被修改、自签名或冒用身份的安装会被拒绝。已有钥匙串访问控制保持不变；新建当前登录条目时，为兼容客户端的 keyring 访问，仍信任 `/usr/bin/security`。这不构成对同一 macOS 用户下所有软件的凭据隔离。
+管理登录或打开应用前，Moa 会验证 Antigravity 和语言服务器的 Google Developer ID 签名。更新已有钥匙串条目时，Moa 保留原有访问权限。需要重建缺失的登录条目时，Moa 会为自身、Antigravity 和语言服务器授权。旧版格式还会为 `/usr/bin/security` 授权。
 
-「Antigravity」菜单适配 Antigravity App 2.x（`com.google.antigravity`），兼容性调研基于 macOS App `2.28.0`。它管理登录钥匙串中 `service=gemini`、`account=antigravity` 的 OAuth 登录，不编辑 Antigravity IDE 使用的 `state.vscdb`。企业账号／ADC 和 API Key 管理不在本适配器范围内。
+「Antigravity」菜单用于管理 macOS 上 Antigravity App 2.x 的个人 Google 账号。Moa 1.10.1 支持 Antigravity App 2.40.0 的统一登录，旧版登录和统一登录分别保存。App、`agy` 和 IDE 扩展可能共享当前登录。
+
+**从旧版升级时**，当前已登录的账号可以直接点「保存当前登录」。其他标有「旧版登录」的账号，请逐个点「重新登录…」，在 Antigravity 中完成 Google 登录，再回到 Moa 点「保存当前登录」。每个账号只需操作一次。
 
 1. 在 Antigravity 登录 Google 账号 A。结束进行中的任务，关闭 `agy` 和 Antigravity IDE 扩展，然后在 Moa 选择「Antigravity → 管理账号… → 保存当前登录」。填写便于识别的名称；macOS 请求钥匙串访问时按需授权。
-2. 点击「再添加一个账号」。Moa 正常退出 Antigravity，保存最新登录，移除当前钥匙串登录条目及独立备用令牌文件，再重新打开 Google 登录界面。登录 B 后，在 Moa 保存 B。这个过程不会调用 Google 的令牌撤销接口，也不调用 Antigravity 的退出登录和缓存清理流程。
-3. 此后在 Antigravity 菜单选择 A 或 B。Moa 退出应用，保存当前登录，同时替换钥匙串和备用文件中的目标凭据后重新打开。请核对应用显示的 Google 账号并实际发送一次请求。在账号窗口可以重命名或忘记保存的登录；忘记不会改变当前登录。
+2. 点击「再添加一个账号」。Moa 会正常退出 Antigravity，将最新登录保存到钥匙串，按检测到的登录格式清除当前登录，再打开应用。登录 B 后，回到 Moa 保存 B。
+3. 在 Antigravity 菜单选择 A 或 B。Moa 会保存切出账号的最新登录，切换到目标账号并重新打开应用。使用统一登录时，Moa 会在重开后核对本机登录身份。请核对 Antigravity 显示的邮箱并发送一次请求。在账号窗口可以重命名或忘记已保存的登录。
 
 完整凭据及未知字段保存在 Moa 专用钥匙串服务 `com.moa.antigravity.accounts`，不请求 iCloud 钥匙串同步。名称、可用的邮箱标签、身份哈希和时间等信息保存在 `~/Library/Application Support/Moa/antigravity-accounts/accounts.json`，目录／文件权限为 `700`／`600`。这个目录不进入数据导出包、诊断包和 Moa 的 iCloud 数据根目录迁移。打开菜单时只在后台进行不弹授权框的刷新；保存和切换可能请求钥匙串授权，Moa 构建签名变化后也可能需要重新授权。
 
-存在 Google ID Token 时按其用户标识识别账号，否则按刷新授权的指纹识别登录。如果没有 ID Token 且授权发生变化，Moa 会另存一份，避免猜测并覆盖其他账号。适配器只接受已支持的 OAuth 格式，保存和恢复原始完整字节。设置和会话保持共享且不会被修改；此功能不隔离历史。Antigravity 本地用量只读扫描 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`，仅提取 `step_index`、模型、时间戳与 Token 计数（绝不读取或存储对话提示词与内容）。
+在同一种登录格式下，Moa 依次优先使用 Google 用户标识、邮箱和刷新授权指纹识别账号。适配器只接受已支持的 OAuth 格式，保存和恢复原始完整字节。设置和会话保持共享且不会被修改；此功能不隔离历史。Antigravity 本地用量只读扫描 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl`，仅提取 `step_index`、模型、时间戳与 Token 计数（绝不读取或存储对话提示词与内容）。
 
-独立备用文件 `~/.gemini/jetski-standalone-oauth-token` 也是登录来源。Moa 会将与当前钥匙串不同、且尚未保存过的备用账号另存到钥匙串；旧备用文件不会覆盖已有账号快照。切换时写入匹配账号的完整 JSON，添加账号时移除两个登录来源。钥匙串更新失败时，先恢复备用文件再重开；跨账号切换启动失败时恢复之前两份凭据，同账号重启失败时保留当前已刷新的登录，并同步两个登录来源，避免重试时退回旧令牌。已有 `.gemini` 目录权限保持不变，令牌文件使用私有权限写入。Gemini CLI 的 `oauth_creds.json` 和 CLI 专用令牌文件不会被修改。通过环境变量注入凭据或自定义凭据根目录的配置不在支持范围内。
+统一登录使用钥匙串中的 `gemini / antigravity-unified` 条目，会话标记文件由 Antigravity 管理。
+
+旧版登录使用钥匙串中的 `gemini / antigravity` 条目和独立备用文件 `~/.gemini/jetski-standalone-oauth-token`。Moa 会将与当前钥匙串不同、且尚未保存过的备用账号另存到钥匙串；旧备用文件不会覆盖已有账号快照。切换时写入匹配账号的完整 JSON，添加账号时移除两个登录来源。钥匙串更新失败时，先恢复备用文件再重开；跨账号切换启动失败时恢复之前两份凭据，同账号重启失败时保留当前已刷新的登录，并同步两个登录来源，避免重试时退回旧令牌。已有 `.gemini` 目录权限保持不变，令牌文件使用私有权限写入。Gemini CLI 的 `oauth_creds.json` 和 CLI 专用令牌文件不会被修改。通过环境变量注入凭据或自定义凭据根目录的配置不在支持范围内。
 
 App、CLI 或扩展实例可能共享当前登录。Moa 会在修改前检查运行中的程序路径，并在替换前复查凭据；操作锁只协调 Moa 实例。拒绝退出或检测到其他写入进程时停止修改。启动失败时，先保留启动期间可能刷新的凭据，再恢复之前的账号；无法确认恢复成功时保持客户端关闭并给出恢复提示。隔离测试覆盖这些路径、账号信息写入失败和存储排除。账号添加和多账号切换已通过真机测试；不同签名下的钥匙串授权／访问控制、各目标账号的实际请求，以及服务端过期或撤销后的会话有效性仍属于手动验收范围。适配器不会自行刷新令牌，也不承诺切换时保持正在执行的任务。
 

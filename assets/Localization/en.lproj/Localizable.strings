@@ -506,6 +506,20 @@
 "Could not access %@. %@" = "Could not access %@. %@";
 
 /* Antigravity App account management. */
+"Open Antigravity and finish setting up unified sign-in before adding an account." = "Open Antigravity and finish setting up unified sign-in before adding an account.";
+"Unified sign-in" = "Unified sign-in";
+"Legacy sign-in" = "Legacy sign-in";
+"Sign In Again…" = "Sign In Again…";
+"%@ · Sign In Again…" = "%@ · Sign In Again…";
+"Sign in to %@ in Antigravity?" = "Sign in to %@ in Antigravity?";
+"The saved account uses a different sign-in format. Moa will save the current login and reopen Antigravity for Google sign-in. Close agy and IDE extensions first. After signing in, choose Save Current Login to create a separate copy." = "The saved account uses a different sign-in format. Moa will save the current login and reopen Antigravity for Google sign-in. Close agy and IDE extensions first. After signing in, choose Save Current Login to create a separate copy.";
+"Unified sign-in · Sign in to Antigravity, then save the current login." = "Unified sign-in · Sign in to Antigravity, then save the current login.";
+"Unified sign-in · Save the current login to switch back to this account." = "Unified sign-in · Save the current login to switch back to this account.";
+"Unified sign-in · Check the account in Antigravity after switching." = "Unified sign-in · Check the account in Antigravity after switching.";
+"Check the account in Antigravity" = "Check the account in Antigravity";
+"Local login matches %@. Verify the account shown in Antigravity." = "Local login matches %@. Verify the account shown in Antigravity.";
+"This account uses a different sign-in format. Sign in again in Antigravity and save the current login." = "This account uses a different sign-in format. Sign in again in Antigravity and save the current login.";
+"The active login changed after reopening. Check the account in Antigravity and save it again." = "The active login changed after reopening. Check the account in Antigravity and save it again.";
 "Add Another Antigravity Account?" = "Add Another Antigravity Account?";
 "Another Moa instance is updating Antigravity. Wait for it to finish and try again." = "Another Moa instance is updating Antigravity. Wait for it to finish and try again.";
 "Antigravity Account" = "Antigravity Account";

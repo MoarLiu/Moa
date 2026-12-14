@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.10.1 - 2026-12-15
+
+- Fix Google account switching on Antigravity App 2.40.0 with unified sign-in. Moa now checks the local account after reopening Antigravity and refreshes the displayed status again after startup.
+- Keep legacy and unified logins separate. For a saved account marked **Sign In Again…**, sign in to that Google account in Antigravity, then choose **Save Current Login** in Moa once. You can then switch between your saved unified logins.
+- Stop a switch if the login format changes during the operation. If Antigravity fails to reopen, Moa attempts to restore the previous login.
+
 ## 1.10.0 - 2026-11-26
 
 Consolidated release delivering the Usage Insights 2.0, Credential Security & Recoverability, and Adapter Registry / Ecosystem / CLI Companion roadmaps together (Build 138):

@@ -49,6 +49,7 @@ enum AntigravityInstallation {
 
 protocol AntigravityAppManaging {
     var isRunning: Bool { get }
+    var prefersUnifiedLogin: Bool { get }
     func validateInstallation() throws
     func ensureNoOtherClients() throws
     func ensureStopped() throws
@@ -60,6 +61,14 @@ final class AntigravityAppManager: AntigravityAppManaging {
     static let bundleID = "com.google.antigravity"
     private static let inspectionError = AntigravityError.message("Unable to check Antigravity processes. Close Antigravity, agy, and its IDE extensions, then try again.")
     var isRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).isEmpty }
+
+    // After sign-out the unified item and its marker may both be absent.
+    var prefersUnifiedLogin: Bool {
+        guard let url = try? appURL(),
+              let version = Bundle(url: url)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              let minor = Int(version.split(separator: ".").dropFirst().first ?? "") else { return false }
+        return minor >= 40
+    }
 
     private func appURL() throws -> URL {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID),

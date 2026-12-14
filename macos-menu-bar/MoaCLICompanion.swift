@@ -483,10 +483,22 @@ enum MoaCLICompanion {
 
         // Antigravity (metadata-only; never prompts Keychain)
         let agCtrl = AntigravityController(environment: environment)
-        let agFallbackHealth = MoaCredentialHealthInspector.inspectAntigravityFallback(fallbackURL: agCtrl.fallbackURL, now: now)
         if let accs = try? agCtrl.accounts() {
+            let hasMarker = FileManager.default.fileExists(atPath: agCtrl.unifiedMarkerURL.path)
+            let agFallbackHealth = hasMarker ? nil : MoaCredentialHealthInspector.inspectAntigravityFallback(
+                fallbackURL: agCtrl.fallbackURL, now: now
+            )
             for acc in accs {
-                let health = agFallbackHealth ?? .healthy()
+                let health: MoaCredentialHealthReport
+                if acc.mode == .unified || hasMarker {
+                    health = MoaCredentialHealthReport(
+                        severity: .info,
+                        badge: acc.mode == .unified ? MoaL10n.text("Unified sign-in") : MoaL10n.text("Legacy sign-in"),
+                        detail: MoaL10n.text("Check the account in Antigravity"), expiresAt: nil
+                    )
+                } else {
+                    health = agFallbackHealth ?? .healthy()
+                }
                 results.append(CLIAccountSummary(
                     client: "antigravity", group: "antigravity", name: acc.name, detail: acc.email,
                     active: false, healthSeverity: health.severity.rawValue,

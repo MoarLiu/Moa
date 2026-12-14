@@ -8,29 +8,46 @@ struct AntigravityAccount: Codable, Identifiable {
     var identity: String
     var email: String
     var updatedAt: Date
+    // Accounts saved by earlier Moa versions have no mode field.
+    var loginMode: AntigravityLoginMode?
+    var mode: AntigravityLoginMode { loginMode ?? .legacy }
 }
 
 struct AntigravityAccountOverview {
     var accounts: [AntigravityAccount] = []
     var currentID: UUID?
     var message: String?
+    var mode: AntigravityLoginMode?
+
+    func requiresSignIn(_ account: AntigravityAccount) -> Bool {
+        guard let mode else { return false }
+        return account.mode != mode
+    }
+
+    func detail(for account: AntigravityAccount) -> String {
+        guard account.mode == .unified || requiresSignIn(account) else { return account.email }
+        let label = account.mode == .unified ? MoaL10n.text("Unified sign-in") : MoaL10n.text("Legacy sign-in")
+        return [account.email, label].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 final class AntigravityController {
+    private struct LoginLocation: Equatable {
+        let mode: AntigravityLoginMode
+        let hasMarker: Bool
+    }
+
     private struct LiveState: Equatable {
+        let location: LoginLocation
         var keychain: Data?
         var fallback: Data?
 
-        init(keychain: Data? = nil, fallback: Data? = nil) {
-            self.keychain = keychain
-            self.fallback = fallback
-        }
-        init(_ login: AntigravityLogin?) {
-            keychain = login?.data
-            fallback = login?.fileData
+        func replacing(with login: AntigravityLogin?) -> LiveState {
+            LiveState(location: location, keychain: login?.data,
+                      fallback: location.mode == .legacy ? login?.fileData : nil)
         }
         func primaryLogin() throws -> AntigravityLogin? {
-            try (keychain ?? fallback).map(AntigravityLogin.init)
+            try (keychain ?? fallback).map { try AntigravityLogin($0, mode: location.mode) }
         }
     }
     private struct Database: Codable {
@@ -39,6 +56,7 @@ final class AntigravityController {
     }
     let storageURL: URL
     let fallbackURL: URL
+    let unifiedMarkerURL: URL
     private let home: URL
     private let store: AntigravityCredentialStoring
     private let runtime: AntigravityAppManaging
@@ -51,6 +69,7 @@ final class AntigravityController {
         home = MoaDataRoot.homeDirectory(environment: environment).resolvingSymlinksInPath()
         storageURL = home.appendingPathComponent("Library/Application Support/Moa/antigravity-accounts/accounts.json")
         fallbackURL = home.appendingPathComponent(".gemini/jetski-standalone-oauth-token")
+        unifiedMarkerURL = home.appendingPathComponent(".gemini/antigravity-unified-session")
         self.store = store
         self.runtime = runtime
     }
@@ -61,16 +80,27 @@ final class AntigravityController {
     func overview() throws -> AntigravityAccountOverview {
         try lock.withLock {
             let database = try load()
+            var overview = AntigravityAccountOverview(accounts: database.accounts)
             do {
-                let login = try readLive(interaction: false).primaryLogin()
-                return AntigravityAccountOverview(accounts: database.accounts,
-                    currentID: database.accounts.first { $0.identity == login?.identity }?.id)
+                let location = try loginLocation()
+                overview.mode = location.mode
+                let login = try readLive(at: location, interaction: false).primaryLogin()
+                overview.currentID = database.accounts.first { $0.mode == location.mode && $0.identity == login?.identity }?.id
+                if location.mode == .unified {
+                    if login == nil {
+                        overview.message = MoaL10n.text("Unified sign-in · Sign in to Antigravity, then save the current login.")
+                    } else if overview.currentID == nil {
+                        overview.message = MoaL10n.text("Unified sign-in · Save the current login to switch back to this account.")
+                    } else {
+                        overview.message = MoaL10n.text("Unified sign-in · Check the account in Antigravity after switching.")
+                    }
+                }
             } catch AntigravityError.keychain(let status) where [errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled].contains(status) {
-                return AntigravityAccountOverview(accounts: database.accounts,
-                    message: MoaL10n.text("Use Save Current Login to allow Moa to read the Antigravity login in Keychain."))
+                overview.message = MoaL10n.text("Use Save Current Login to allow Moa to read the Antigravity login in Keychain.")
             } catch {
-                return AntigravityAccountOverview(accounts: database.accounts, message: error.localizedDescription)
+                overview.message = error.localizedDescription
             }
+            return overview
         }
     }
 
@@ -81,11 +111,12 @@ final class AntigravityController {
             var database = try load()
             try runtime.validateInstallation()
             try runtime.ensureNoOtherClients()
+            let location = try loginLocation()
             let wasRunning = runtime.isRunning
             try runtime.quit()
             do {
                 try runtime.ensureStopped()
-                let state = try readLive(interaction: true)
+                let state = try readLiveAfterQuit(expected: location)
                 guard let login = try state.primaryLogin() else {
                     throw AntigravityError.message("Sign in to Antigravity with your Google account before saving the current login.")
                 }
@@ -104,11 +135,15 @@ final class AntigravityController {
     func apply(id: UUID) throws -> AntigravityAccount {
         try operation {
             var database = try load()
-            guard let target = database.accounts.first(where: { $0.id == id }),
-                  let data = try store.read(.saved(id), interaction: true) else { throw missingAccount }
-            let login = try AntigravityLogin(data)
+            guard let target = database.accounts.first(where: { $0.id == id }) else { throw missingAccount }
+            let location = try loginLocation()
+            guard target.mode == location.mode else {
+                throw AntigravityError.message("This account uses a different sign-in format. Sign in again in Antigravity and save the current login.")
+            }
+            guard let data = try store.read(.saved(id), interaction: true) else { throw missingAccount }
+            let login = try AntigravityLogin(data, mode: target.mode)
             guard login.identity == target.identity else { throw missingAccount }
-            try changeLogin(to: login, database: &database)
+            try changeLogin(to: login, at: location, database: &database)
             return target
         }
     }
@@ -116,44 +151,55 @@ final class AntigravityController {
     func prepareNewLogin() throws {
         try operation {
             var database = try load()
-            try changeLogin(to: nil, database: &database)
+            try changeLogin(to: nil, at: loginLocation(), database: &database)
         }
     }
 
-    private func changeLogin(to target: AntigravityLogin?, database: inout Database) throws {
+    private func changeLogin(to target: AntigravityLogin?, at location: LoginLocation, database: inout Database) throws {
         try runtime.validateInstallation()
         try runtime.ensureNoOtherClients()
+        if location.mode == .unified, !location.hasMarker, !runtime.prefersUnifiedLogin, target == nil {
+            // With only a keychain item as evidence, clearing it would silently
+            // select legacy credentials on the next launch of an older client.
+            throw AntigravityError.message("Open Antigravity and finish setting up unified sign-in before adding an account.")
+        }
         let wasRunning = runtime.isRunning
         try runtime.quit()
-        var original = LiveState()
-        var replaced = false
+        var replaced: LiveState?
         do {
             try runtime.ensureStopped()
-            original = try readLive(interaction: true)
+            let original = try readLiveAfterQuit(expected: location)
             let current = try original.primaryLogin()
             try preserveDifferentFallback(original, primary: current, in: &database)
             if let current { _ = try capture(current, name: nil, in: &database) }
             // Selecting the same Google account retains its latest refreshed grant.
-            let destination = LiveState(target?.identity == current?.identity ? current : target)
-            try replaceLive(with: destination, expected: original)
-            replaced = true
+            let destination = original.replacing(with: target?.identity == current?.identity ? current : target)
+            if location.mode == .legacy || original != destination {
+                try replaceLive(with: destination, expected: original)
+                replaced = original
+            }
             try runtime.launch()
         } catch {
             let failure = error
-            if replaced {
+            if let original = replaced {
                 do {
                     try runtime.quit()
                     try runtime.ensureStopped()
-                    let latest = try readLive(interaction: true)
+                    let latest = try readLiveAfterQuit(expected: location)
                     let primary = try latest.primaryLogin()
+                    let originalIdentity = try original.primaryLogin()?.identity
+                    if location.mode == .unified, let primary,
+                       primary.identity != target?.identity, primary.identity != originalIdentity {
+                        throw AntigravityError.recoveryRequired
+                    }
                     try preserveDifferentFallback(latest, primary: primary, in: &database)
                     if let primary { _ = try capture(primary, name: nil, in: &database) }
                     // A restart of the same account can rotate its grant before
                     // failing. Restoring the old bytes would also poison the saved
                     // snapshot on the next attempt, when the live login is captured.
                     let recovery: LiveState
-                    if let primary, primary.identity == (try original.primaryLogin())?.identity {
-                        recovery = LiveState(primary)
+                    if let primary, primary.identity == originalIdentity {
+                        recovery = original.replacing(with: primary)
                     } else {
                         recovery = original
                     }
@@ -166,12 +212,35 @@ final class AntigravityController {
             if wasRunning && !runtime.isRunning { try? runtime.launch() }
             throw failure
         }
+        // A successful LaunchServices call only confirms that the app opened.
+        // If another client changed accounts at launch, leave its session alone.
+        if location.mode == .unified, let target {
+            let activeLocation = try loginLocation()
+            guard activeLocation.mode == .unified,
+                  try readLive(at: activeLocation, interaction: true).primaryLogin()?.identity == target.identity else {
+                throw AntigravityError.message("The active login changed after reopening. Check the account in Antigravity and save it again.")
+            }
+        }
     }
 
     private func replaceLive(with state: LiveState, expected: LiveState) throws {
         try runtime.ensureStopped()
-        guard try readLive(interaction: true) == expected else {
-            throw AntigravityError.message("Antigravity login changed during the operation. Close all shared clients and try again.")
+        guard try readLiveAfterQuit(expected: expected.location) == expected else { throw loginChanged }
+        if expected.location.mode == .unified {
+            do {
+                try store.write(state.keychain, to: .unified)
+            } catch {
+                let failure = error
+                do {
+                    guard try store.read(.unified, interaction: false) == expected.keychain else {
+                        throw AntigravityError.recoveryRequired
+                    }
+                } catch {
+                    throw AntigravityError.recoveryRequired
+                }
+                throw failure
+            }
+            return
         }
         // The file can bootstrap sign-in when the keyring is unavailable. Keep
         // both sources on the same login; a Keychain-only enrollment is unsafe.
@@ -189,8 +258,38 @@ final class AntigravityController {
         }
     }
 
-    private func readLive(interaction: Bool) throws -> LiveState {
-        try LiveState(keychain: store.read(.live, interaction: interaction), fallback: readFallback())
+    private var loginChanged: AntigravityError {
+        .message("Antigravity login changed during the operation. Close all shared clients and try again.")
+    }
+
+    private func loginLocation() throws -> LoginLocation {
+        try rejectSymlinks(unifiedMarkerURL)
+        // The session flag belongs to Antigravity. Never write OAuth data into it.
+        let hasMarker: Bool
+        do {
+            let attrs = try fm.attributesOfItem(atPath: unifiedMarkerURL.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular else { throw loginChanged }
+            hasMarker = true
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            hasMarker = false
+        }
+        let unified = try hasMarker || runtime.prefersUnifiedLogin || store.hasUnifiedLogin()
+        return LoginLocation(mode: unified ? .unified : .legacy, hasMarker: hasMarker)
+    }
+
+    private func readLiveAfterQuit(expected: LoginLocation) throws -> LiveState {
+        guard try loginLocation() == expected else { throw loginChanged }
+        let state = try readLive(at: expected, interaction: true)
+        // The user may have spent time with a Keychain authorization prompt open.
+        try runtime.ensureStopped()
+        guard try loginLocation() == expected else { throw loginChanged }
+        return state
+    }
+
+    private func readLive(at location: LoginLocation, interaction: Bool) throws -> LiveState {
+        let keychain = try store.read(location.mode.liveItem, interaction: interaction)
+        let fallback = location.mode == .legacy ? try readFallback() : nil
+        return LiveState(location: location, keychain: keychain, fallback: fallback)
     }
 
     private func preserveDifferentFallback(_ state: LiveState, primary: AntigravityLogin?, in database: inout Database) throws {
@@ -235,7 +334,7 @@ final class AntigravityController {
         let existing = database.accounts.first { $0.identity == login.identity }
         let account = AntigravityAccount(id: existing?.id ?? UUID(),
             name: name ?? existing?.name ?? (login.email.isEmpty ? MoaL10n.text("Antigravity Account") : login.email),
-            identity: login.identity, email: login.email, updatedAt: Date())
+            identity: login.identity, email: login.email, updatedAt: Date(), loginMode: login.mode)
         try store.write(login.data, to: .saved(account.id))
         var updated = database
         if let index = updated.accounts.firstIndex(where: { $0.id == account.id }) { updated.accounts[index] = account }
